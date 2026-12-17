@@ -14,6 +14,7 @@ import { ActivityIndicator, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { db } from "../data/db/client";
 import { SQLiteMealLogRepository } from "../data/repositories/SQLiteMealLogRepository";
+import { SQLiteSettingsRepository } from "../data/repositories/SQLiteSettingsRepository";
 import { seedInitialData } from "../data/seedInitialData";
 import migrations from "../drizzle/migrations/migrations";
 import {
@@ -21,7 +22,6 @@ import {
   subscribeToBriefingTap,
   useMorningBriefingNotification,
 } from "../features/nutrition/useMorningBriefingNotification";
-import { useSettings } from "../features/profile/useSettings";
 import "../global.css";
 import { getLocalDateString } from "../shared/utils/getLocalDateString";
 
@@ -42,11 +42,6 @@ export default function RootLayout() {
     Inter_600SemiBold,
     Inter_700Bold,
   });
-  const {
-    loading: settingsLoading,
-    briefingHour,
-    briefingMinute,
-  } = useSettings();
   const { schedule: scheduleBriefingNotification } =
     useMorningBriefingNotification();
   const briefingScheduledRef = useRef(false);
@@ -89,26 +84,32 @@ export default function RootLayout() {
   // (b) del paso 7: la hora del briefing no es un valor pasivo (§8) — se
   // reprograma también al guardar desde Perfil (ver profile.tsx), pero acá
   // se asegura que el trigger DAILY quede activo aunque el usuario nunca
-  // haya abierto Perfil (usa el default de la fila, 8:00). Cancelar-y-
-  // reprogramar es barato, así que correrlo una vez por apertura de app
-  // (no en cada render) es suficiente — no hace falta compararlo contra
-  // un valor previo.
+  // haya abierto Perfil (usa el default de la fila, 8:00). Corre una vez
+  // por apertura de app (ref), no en cada render.
+  //
+  // Fix A1 (auditoría paso 7): los settings se leen ACÁ, recién cuando las
+  // migraciones terminaron (success && seeded) — antes se usaba
+  // useSettings() en el cuerpo del RootLayout, que consultaba SQLite en
+  // paralelo con useMigrations: en instalación limpia la tabla no existía
+  // y en una actualización faltaba la columna briefing_hour (0009), la
+  // promesa rechazaba sin manejo y el briefing no se programaba.
   useEffect(() => {
-    if (!success || !seeded || !fontsLoaded || settingsLoading) return;
+    if (!success || !seeded || !fontsLoaded) return;
     if (briefingScheduledRef.current) return;
     briefingScheduledRef.current = true;
-    scheduleBriefingNotification(briefingHour, briefingMinute).catch(() => {
-      // Expo Go: no-op esperado. Fuera de Expo Go, no bloquea el arranque.
-    });
-  }, [
-    success,
-    seeded,
-    fontsLoaded,
-    settingsLoading,
-    briefingHour,
-    briefingMinute,
-    scheduleBriefingNotification,
-  ]);
+    (async () => {
+      try {
+        const settings = await new SQLiteSettingsRepository().get();
+        await scheduleBriefingNotification(
+          settings.briefingHour,
+          settings.briefingMinute,
+        );
+      } catch (err) {
+        // Expo Go: schedule es no-op. Fuera de Expo Go, no bloquea el arranque.
+        console.warn("No se pudo programar el morning briefing:", err);
+      }
+    })();
+  }, [success, seeded, fontsLoaded, scheduleBriefingNotification]);
 
   // (c) del paso 7: capturar el tap de la notificación del briefing y
   // navegar a "ayer" en el historial nutricional. Dos mecanismos porque no
