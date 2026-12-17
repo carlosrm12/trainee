@@ -180,6 +180,34 @@ export function useMorningBriefingNotification() {
   return { schedule, ensureScheduled, cancel };
 }
 
+// DEBUG: quitar antes del merge — desde acá hasta el final de
+// scheduleDebugBriefing(). Notificación de prueba a 10 s para probar el tap
+// sin esperar al trigger DAILY. Identifier distinto y fuera de enqueue(): no
+// cancela ni reprograma "morning-briefing-daily" (la prueba de A2 depende de
+// eso) y no consume un turno de la cola serial (podría saltear un schedule()
+// real pendiente).
+const DEBUG_NOTIFICATION_ID = "morning-briefing-debug";
+
+export async function scheduleDebugBriefing(): Promise<boolean> {
+  const Notifications = await getNotifications();
+  if (!Notifications) return false; // Expo Go: no-op
+  await ensureNotificationSetup(Notifications);
+  await Notifications.scheduleNotificationAsync({
+    identifier: DEBUG_NOTIFICATION_ID,
+    content: {
+      title: "Tu reporte de ayer está listo 🥗",
+      body: "Mirá cómo te fue con tus macros.",
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds: 10,
+      repeats: false,
+      channelId: CHANNEL_ID,
+    },
+  });
+  return true;
+}
+
 // A diferencia de programar/cancelar, capturar el TAP de la notificación
 // normalmente se hace con el hook Notifications.useLastNotificationResponse()
 // (así lo plantea §9 del doc) — pero acá no podemos usarlo: es un hook de
@@ -201,7 +229,7 @@ type NotificationResponse = NotificationsType.NotificationResponse;
 
 function tapKey(response: NotificationResponse): string | null {
   const { request, date } = response.notification;
-  if (request.identifier !== NOTIFICATION_ID) return null;
+  if (request.identifier !== NOTIFICATION_ID && request.identifier !== DEBUG_NOTIFICATION_ID) return null; // DEBUG: quitar antes del merge
   return `${request.identifier}:${date}`;
 }
 

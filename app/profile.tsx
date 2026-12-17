@@ -1,4 +1,7 @@
-import { useMorningBriefingNotification } from "@/features/nutrition/useMorningBriefingNotification";
+import {
+  scheduleDebugBriefing, // DEBUG: quitar antes del merge
+  useMorningBriefingNotification,
+} from "@/features/nutrition/useMorningBriefingNotification";
 import { useProfileStats } from "@/features/profile/useProfileStats";
 import { useSettings } from "@/features/profile/useSettings";
 import { SettingsRow } from "@/shared/components/SettingsRow";
@@ -18,6 +21,10 @@ import {
   Text,
   View,
 } from "react-native";
+
+// DEBUG: quitar antes del merge. No usa __DEV__ porque en el APK de
+// preview es false y ahí es justo donde hay que probar el tap.
+const DEBUG_BRIEFING = true;
 
 const AVATAR_FILENAME = "avatar.jpg";
 
@@ -274,6 +281,25 @@ export default function ProfileScreen() {
           }
         />
       </View>
+      {/* DEBUG: quitar antes del merge */}
+      {DEBUG_BRIEFING && (
+        <Pressable
+          onPress={async () => {
+            const ok = await scheduleDebugBriefing().catch(() => false);
+            Alert.alert(
+              "Notificación de prueba",
+              ok
+                ? "Llega en 10 s. Podés cerrar o mandar la app a background."
+                : "No disponible en Expo Go.",
+            );
+          }}
+          className="mt-4 rounded-card border border-border-subtle bg-bg-surface p-4 items-center"
+        >
+          <Text className="text-accent font-sans-semibold">
+            Probar notificación (debug)
+          </Text>
+        </Pressable>
+      )}
     </ScrollView>
   );
 }
