@@ -55,34 +55,90 @@ async function ensureNotificationSetup(
   }
 }
 
+async function cancelAndSchedule(
+  Notifications: typeof NotificationsType,
+  hour: number,
+  minute: number,
+) {
+  await ensureNotificationSetup(Notifications);
+  await Notifications.cancelScheduledNotificationAsync(NOTIFICATION_ID).catch(
+    () => {
+      // no había nada programado todavía, está bien
+    },
+  );
+  await Notifications.scheduleNotificationAsync({
+    identifier: NOTIFICATION_ID,
+    content: {
+      title: "Tu reporte de ayer está listo 🥗",
+      body: "Mirá cómo te fue con tus macros.",
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DAILY,
+      hour,
+      minute,
+      channelId: CHANNEL_ID,
+    },
+  });
+}
+
+// Fix A2 (auditoría paso 7): en el arranque NO se reprograma a ciegas. Un
+// trigger DAILY recién programado dispara recién al día siguiente
+// (limitación conocida), así que cancelar+reprogramar en cada apertura
+// hacía que, si el usuario abre la app todos los días antes de la hora del
+// briefing, la notificación nunca llegara a disparar. Solo se programa si
+// no existe o si la hora guardada cambió.
+//
+// Forma del trigger en Android (DailyTrigger.toBundle() en el código
+// nativo de expo-notifications 0.32): { type: "daily", hour, minute,
+// channelId }. Se loguea una vez por arranque para confirmarlo en el APK.
+let triggerShapeLogged = false;
+
+async function ensureScheduledImpl(hour: number, minute: number) {
+  const Notifications = await getNotifications();
+  if (!Notifications) return; // Expo Go: no-op
+
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  const existing = scheduled.find((n) => n.identifier === NOTIFICATION_ID);
+  const trigger = existing?.trigger as
+    | { type?: string; hour?: number; minute?: number }
+    | null
+    | undefined;
+
+  if (!triggerShapeLogged) {
+    triggerShapeLogged = true;
+    console.log(
+      "[morning-briefing] trigger programado actual:",
+      JSON.stringify(trigger ?? null),
+    );
+  }
+
+  if (
+    trigger &&
+    trigger.type === "daily" &&
+    trigger.hour === hour &&
+    trigger.minute === minute
+  ) {
+    return; // ya está programado con la misma hora: no tocarlo
+  }
+  await cancelAndSchedule(Notifications, hour, minute);
+}
+
 export function useMorningBriefingNotification() {
   // Cancela lo que hubiera programado y reprograma con la hora/minuto
   // nuevos — el sistema operativo repite el trigger DAILY solo, no hace
-  // falta reprogramar cada noche (§8).
+  // falta reprogramar cada noche (§8). Lo usa Perfil al guardar la hora:
+  // ahí sí se reprograma siempre.
   const schedule = useCallback(async (hour: number, minute: number) => {
     const Notifications = await getNotifications();
     if (!Notifications) return; // Expo Go: no-op, no hay como probarlo acá
-
-    await ensureNotificationSetup(Notifications);
-    await Notifications.cancelScheduledNotificationAsync(NOTIFICATION_ID).catch(
-      () => {
-        // no había nada programado todavía, está bien
-      },
-    );
-    await Notifications.scheduleNotificationAsync({
-      identifier: NOTIFICATION_ID,
-      content: {
-        title: "Tu reporte de ayer está listo 🥗",
-        body: "Mirá cómo te fue con tus macros.",
-      },
-      trigger: {
-        type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour,
-        minute,
-        channelId: CHANNEL_ID,
-      },
-    });
+    await cancelAndSchedule(Notifications, hour, minute);
   }, []);
+
+  // Para el arranque (app/_layout.tsx): idempotente, no reinicia el trigger.
+  const ensureScheduled = useCallback(
+    (hour: number, minute: number) => ensureScheduledImpl(hour, minute),
+    [],
+  );
 
   const cancel = useCallback(async () => {
     const Notifications = await getNotifications();
@@ -92,7 +148,7 @@ export function useMorningBriefingNotification() {
     );
   }, []);
 
-  return { schedule, cancel };
+  return { schedule, ensureScheduled, cancel };
 }
 
 // A diferencia de programar/cancelar, capturar el TAP de la notificación

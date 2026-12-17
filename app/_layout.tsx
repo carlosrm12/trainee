@@ -42,7 +42,7 @@ export default function RootLayout() {
     Inter_600SemiBold,
     Inter_700Bold,
   });
-  const { schedule: scheduleBriefingNotification } =
+  const { ensureScheduled: ensureBriefingScheduled } =
     useMorningBriefingNotification();
   const briefingScheduledRef = useRef(false);
 
@@ -85,7 +85,8 @@ export default function RootLayout() {
   // reprograma también al guardar desde Perfil (ver profile.tsx), pero acá
   // se asegura que el trigger DAILY quede activo aunque el usuario nunca
   // haya abierto Perfil (usa el default de la fila, 8:00). Corre una vez
-  // por apertura de app (ref), no en cada render.
+  // por apertura de app (ref), no en cada render, y es idempotente: ver
+  // ensureScheduled (fix A2) — no reinicia un trigger que ya está bien.
   //
   // Fix A1 (auditoría paso 7): los settings se leen ACÁ, recién cuando las
   // migraciones terminaron (success && seeded) — antes se usaba
@@ -100,7 +101,7 @@ export default function RootLayout() {
     (async () => {
       try {
         const settings = await new SQLiteSettingsRepository().get();
-        await scheduleBriefingNotification(
+        await ensureBriefingScheduled(
           settings.briefingHour,
           settings.briefingMinute,
         );
@@ -109,7 +110,7 @@ export default function RootLayout() {
         console.warn("No se pudo programar el morning briefing:", err);
       }
     })();
-  }, [success, seeded, fontsLoaded, scheduleBriefingNotification]);
+  }, [success, seeded, fontsLoaded, ensureBriefingScheduled]);
 
   // (c) del paso 7: capturar el tap de la notificación del briefing y
   // navegar a "ayer" en el historial nutricional. Dos mecanismos porque no
