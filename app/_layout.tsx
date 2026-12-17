@@ -9,14 +9,22 @@ import { useMigrations } from "drizzle-orm/expo-sqlite/migrator";
 import * as ImagePicker from "expo-image-picker";
 import { Stack, useRouter } from "expo-router";
 import * as SystemUI from "expo-system-ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { db } from "../data/db/client";
 import { SQLiteMealLogRepository } from "../data/repositories/SQLiteMealLogRepository";
+import { SQLiteSettingsRepository } from "../data/repositories/SQLiteSettingsRepository";
 import { seedInitialData } from "../data/seedInitialData";
 import migrations from "../drizzle/migrations/migrations";
+import {
+  checkPendingBriefingTap,
+  clearBriefingTap,
+  subscribeToBriefingTap,
+  useMorningBriefingNotification,
+} from "../features/nutrition/useMorningBriefingNotification";
 import "../global.css";
+import { getLocalDateString } from "../shared/utils/getLocalDateString";
 
 // Ver §5 "Retención de fotos": 14 días desde createdAt, borrado físico +
 // photoUri = null. Corre una vez por apertura de app, no es un background
@@ -35,6 +43,12 @@ export default function RootLayout() {
     Inter_600SemiBold,
     Inter_700Bold,
   });
+  const { ensureScheduled: ensureBriefingScheduled } =
+    useMorningBriefingNotification();
+  const briefingScheduledRef = useRef(false);
+  // Fix M1: claves de taps del briefing ya manejados (cold start y
+  // listener pueden entregar el mismo tap) — nunca navegar dos veces.
+  const handledBriefingTapsRef = useRef(new Set<string>());
 
   useEffect(() => {
     if (!success) return;
@@ -69,6 +83,79 @@ export default function RootLayout() {
         // no había resultado pendiente que recuperar
       }
     })();
+  }, [success, seeded, fontsLoaded, router]);
+
+  // (b) del paso 7: la hora del briefing no es un valor pasivo (§8) — se
+  // reprograma también al guardar desde Perfil (ver profile.tsx), pero acá
+  // se asegura que el trigger DAILY quede activo aunque el usuario nunca
+  // haya abierto Perfil (usa el default de la fila, 8:00). Corre una vez
+  // por apertura de app (ref), no en cada render, y es idempotente: ver
+  // ensureScheduled (fix A2) — no reinicia un trigger que ya está bien.
+  //
+  // Fix A1 (auditoría paso 7): los settings se leen ACÁ, recién cuando las
+  // migraciones terminaron (success && seeded) — antes se usaba
+  // useSettings() en el cuerpo del RootLayout, que consultaba SQLite en
+  // paralelo con useMigrations: en instalación limpia la tabla no existía
+  // y en una actualización faltaba la columna briefing_hour (0009), la
+  // promesa rechazaba sin manejo y el briefing no se programaba.
+  useEffect(() => {
+    if (!success || !seeded || !fontsLoaded) return;
+    if (briefingScheduledRef.current) return;
+    briefingScheduledRef.current = true;
+    (async () => {
+      try {
+        const settings = await new SQLiteSettingsRepository().get();
+        await ensureBriefingScheduled(
+          settings.briefingHour,
+          settings.briefingMinute,
+        );
+      } catch (err) {
+        // Expo Go: schedule es no-op. Fuera de Expo Go, no bloquea el arranque.
+        console.warn("No se pudo programar el morning briefing:", err);
+      }
+    })();
+  }, [success, seeded, fontsLoaded, ensureBriefingScheduled]);
+
+  // (c) del paso 7: capturar el tap de la notificación del briefing y
+  // navegar a "ayer" en el historial nutricional. Dos mecanismos porque no
+  // podemos usar el hook useLastNotificationResponse() (ver el comentario
+  // grande en useMorningBriefingNotification.ts) — uno cubre que la app
+  // arranque por el tap (cold start), el otro que ya estuviera corriendo.
+  useEffect(() => {
+    if (!success || !seeded || !fontsLoaded) return;
+
+    const handled = handledBriefingTapsRef.current;
+    let cancelled = false;
+
+    function handleTap(key: string) {
+      if (handled.has(key)) return; // mismo tap por el otro camino
+      handled.add(key);
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      router.push(`/nutrition-day/${getLocalDateString(yesterday)}`);
+      clearBriefingTap();
+    }
+
+    checkPendingBriefingTap()
+      .then((key) => {
+        if (key && !cancelled) handleTap(key);
+      })
+      .catch(() => {});
+
+    let subscription: { remove: () => void } | null = null;
+    subscribeToBriefingTap(handleTap)
+      .then((sub) => {
+        // Si el effect ya se limpió mientras se resolvía el import, no
+        // dejar el listener colgado.
+        if (cancelled) sub?.remove();
+        else subscription = sub;
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      subscription?.remove();
+    };
   }, [success, seeded, fontsLoaded, router]);
 
   if (error) {

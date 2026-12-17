@@ -1,3 +1,7 @@
+import {
+  scheduleDebugBriefing, // DEBUG: quitar antes del merge
+  useMorningBriefingNotification,
+} from "@/features/nutrition/useMorningBriefingNotification";
 import { useProfileStats } from "@/features/profile/useProfileStats";
 import { useSettings } from "@/features/profile/useSettings";
 import { SettingsRow } from "@/shared/components/SettingsRow";
@@ -6,7 +10,7 @@ import { segmentedToggleStyle } from "@/shared/utils/segmentedToggleStyle";
 import { File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -17,6 +21,10 @@ import {
   Text,
   View,
 } from "react-native";
+
+// DEBUG: quitar antes del merge. No usa __DEV__ porque en el APK de
+// preview es false y ahí es justo donde hay que probar el tap.
+const DEBUG_BRIEFING = true;
 
 const AVATAR_FILENAME = "avatar.jpg";
 
@@ -50,13 +58,52 @@ export default function ProfileScreen() {
     setNotificationsEnabled,
     avatarUri,
     setAvatarUri,
+    briefingHour,
+    briefingMinute,
+    setBriefingTime,
   } = useSettings();
+  const { schedule: scheduleBriefingNotification } =
+    useMorningBriefingNotification();
 
   useFocusEffect(
     useCallback(() => {
       reload();
     }, [reload]),
   );
+
+  // Fix M2: el reprogramado va con debounce de ~600 ms — tocar el stepper
+  // varias veces seguidas persiste cada valor (la UI responde al instante)
+  // pero reprograma una sola vez con el último. Además la cola serial de
+  // useMorningBriefingNotification garantiza que gane la última hora.
+  const pendingBriefingRef = useRef<{ hour: number; minute: number } | null>(
+    null,
+  );
+  const briefingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushBriefingSchedule = useCallback(() => {
+    if (briefingTimerRef.current) {
+      clearTimeout(briefingTimerRef.current);
+      briefingTimerRef.current = null;
+    }
+    const pending = pendingBriefingRef.current;
+    if (!pending) return;
+    pendingBriefingRef.current = null;
+    // No bloqueamos la UI ni mostramos error si falla — en Expo Go es
+    // directamente un no-op (ver useMorningBriefingNotification).
+    scheduleBriefingNotification(pending.hour, pending.minute).catch(() => {});
+  }, [scheduleBriefingNotification]);
+
+  // Si se sale de Perfil antes de que venza el debounce, se reprograma
+  // igual al desmontar — nunca se pierde el último cambio.
+  useEffect(() => flushBriefingSchedule, [flushBriefingSchedule]);
+
+  async function handleChangeBriefingTime(hour: number, minute: number) {
+    await setBriefingTime(hour, minute);
+    // No es un valor pasivo (§8): guardarlo dispara cancelar + reprogramar.
+    pendingBriefingRef.current = { hour, minute };
+    if (briefingTimerRef.current) clearTimeout(briefingTimerRef.current);
+    briefingTimerRef.current = setTimeout(flushBriefingSchedule, 600);
+  }
 
   async function handlePickAvatar() {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -212,7 +259,6 @@ export default function ProfileScreen() {
         <SettingsRow
           label="Vibración del timer"
           description="Vibra al terminar el descanso con la app abierta."
-          isLast
           control={
             <Switch
               value={vibrationEnabled}
@@ -222,7 +268,102 @@ export default function ProfileScreen() {
             />
           }
         />
+        <SettingsRow
+          label="Hora del reporte matutino"
+          description="Cuándo llega el aviso con el reporte de nutrición de ayer."
+          isLast
+          control={
+            <TimeStepper
+              hour={briefingHour}
+              minute={briefingMinute}
+              onChange={handleChangeBriefingTime}
+            />
+          }
+        />
       </View>
+      {/* DEBUG: quitar antes del merge */}
+      {DEBUG_BRIEFING && (
+        <Pressable
+          onPress={async () => {
+            const ok = await scheduleDebugBriefing().catch(() => false);
+            Alert.alert(
+              "Notificación de prueba",
+              ok
+                ? "Llega en 10 s. Podés cerrar o mandar la app a background."
+                : "No disponible en Expo Go.",
+            );
+          }}
+          className="mt-4 rounded-card border border-border-subtle bg-bg-surface p-4 items-center"
+        >
+          <Text className="text-accent font-sans-semibold">
+            Probar notificación (debug)
+          </Text>
+        </Pressable>
+      )}
     </ScrollView>
+  );
+}
+
+// Local a esta pantalla, no compartido — mismo criterio que MacroStepper/
+// NumberField en nutrition-settings.tsx (ver PROGRESS.md, paso 3). Dos
+// steppers en vez de un time picker nativo: coherente con el principio de
+// diseño de "steppers sobre teclado" (§1 del doc de diseño) y evita sumar
+// una dependencia nueva solo para elegir una hora redonda.
+function TimeStepper({
+  hour,
+  minute,
+  onChange,
+}: {
+  hour: number;
+  minute: number;
+  onChange: (hour: number, minute: number) => void;
+}) {
+  function changeHour(delta: number) {
+    onChange((hour + delta + 24) % 24, minute);
+  }
+  function changeMinute(delta: number) {
+    onChange(hour, (minute + delta + 60) % 60);
+  }
+
+  return (
+    <View className="flex-row items-center gap-3">
+      <View className="items-center">
+        <View className="flex-row gap-1 mb-1">
+          <Pressable
+            onPress={() => changeHour(-1)}
+            className="w-6 h-6 rounded-full bg-bg-surface-alt items-center justify-center"
+          >
+            <Text className="text-text-primary font-sans-bold text-xs">−</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => changeHour(1)}
+            className="w-6 h-6 rounded-full bg-bg-surface-alt items-center justify-center"
+          >
+            <Text className="text-text-primary font-sans-bold text-xs">+</Text>
+          </Pressable>
+        </View>
+        <Text className="text-text-secondary text-[9px] font-sans">hora</Text>
+      </View>
+      <Text className="text-text-primary font-sans-bold text-lg tabular-nums">
+        {String(hour).padStart(2, "0")}:{String(minute).padStart(2, "0")}
+      </Text>
+      <View className="items-center">
+        <View className="flex-row gap-1 mb-1">
+          <Pressable
+            onPress={() => changeMinute(-5)}
+            className="w-6 h-6 rounded-full bg-bg-surface-alt items-center justify-center"
+          >
+            <Text className="text-text-primary font-sans-bold text-xs">−</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => changeMinute(5)}
+            className="w-6 h-6 rounded-full bg-bg-surface-alt items-center justify-center"
+          >
+            <Text className="text-text-primary font-sans-bold text-xs">+</Text>
+          </Pressable>
+        </View>
+        <Text className="text-text-secondary text-[9px] font-sans">min</Text>
+      </View>
+    </View>
   );
 }

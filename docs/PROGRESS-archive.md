@@ -234,3 +234,102 @@ usar el FAB definitivo del dashboard — se reubica en el paso 6, no se descarta
 client, a diferencia de `react-native-keyboard-controller` (paso 5a). No todo módulo nativo requiere
 dev client — depende de si es parte del SDK de Expo (viene precompilado en el binario de Expo Go) o es
 una librería de terceros fuera de ese set.
+
+---
+
+## Paso 7 — Morning briefing: decisiones y fixes de la auditoría
+
+**Captura del tap sin `useLastNotificationResponse()`**: el doc (§9, §16-7c) plantea usar el hook,
+pero `expo-notifications` solo se carga con `import()` dinámico (un import estático crashea Expo Go en
+Android), y un hook no puede venir de un módulo resuelto de forma asíncrona sin romper las reglas de
+hooks. Se reemplazó por dos caminos que juntos dan la misma cobertura:
+`getLastNotificationResponseAsync()` para cuando la app arranca por el tap (cold start) y
+`addNotificationResponseReceivedListener` para cuando ya estaba corriendo. Los dos filtran por el
+identifier fijo `morning-briefing-daily`. Usar un identifier fijo, en vez de guardar el id que devuelve
+`scheduleNotificationAsync`, permite cancelar y reprogramar sin persistir nada aparte.
+
+**Hueco del historial en el doc**: §9 dice que el reporte "queda disponible pasivamente como cualquier
+otro día del historial" y que se puede "abrir manualmente desde el historial", pero el §16 nunca
+construye ese historial como paso propio. Apareció al probar el paso 7 en dispositivo. Se agregaron:
+- `app/nutrition-history.tsx` (últimos 30 días con comidas `complete`, agrupados client-side con
+  `getByDateRange`), accesible con un ícono `History` en el `rightExtra` del header de Nutrición;
+- navegación ‹ › entre días en `nutrition-day/[date].tsx` (`shiftDate` reconstruye la fecha con el
+  constructor local de `Date`, nunca con `toISOString`).
+
+No contradice el doc. Efecto colateral que quedó abierto como M4: cada día con comidas y sin caché por
+el que se pasa con ‹ › dispara una llamada a Gemini.
+
+**Otras decisiones del paso**:
+- "Ayer" se calcula al momento del tap, no al programar la notificación.
+- La invalidación de `nutritionDayReports` está centralizada en `SQLiteMealLogRepository`
+  (create/update/delete): nunca escribir `mealLogs` por fuera del repo, o el reporte cacheado queda
+  desactualizado.
+- Hora del briefing con `TimeStepper` local en Perfil (pasos de 5 min), default 8:00 (migración 0009).
+
+### Auditoría del branch (antes de mergear) — fixes aplicados, un commit cada uno
+
+- **A1 — settings leídos antes de las migraciones.** `RootLayout` usaba `useSettings()` en su cuerpo
+  para obtener la hora del briefing. Ese hook consulta SQLite al montar, en paralelo con
+  `useMigrations`:
+  - en una instalación limpia, la tabla `user_settings` todavía no existía;
+  - en una actualización desde un APK sin la 0009, faltaba la columna `briefing_hour`.
+
+  La promesa rechazaba sin manejo, `loading` quedaba en `true` y el briefing no se programaba en ese
+  arranque. En Expo Go no se veía porque la base ya estaba migrada. **Fix**: se leen los settings con
+  `new SQLiteSettingsRepository().get()` dentro del effect que ya espera `success && seeded &&
+  fontsLoaded`, con try/catch. **Regla para adelante: nada en el root toca SQLite fuera de un effect
+  que espere a las migraciones.**
+- **A2 — reprogramar a ciegas en cada arranque.** Un trigger DAILY recién programado dispara recién al
+  día siguiente (limitación conocida). Cancelar y reprogramar en cada apertura hacía que, si el usuario
+  abre la app todos los días antes de la hora del briefing (justo el caso de entrenar temprano), la
+  notificación nunca disparara. **Fix**: `ensureScheduled()` lee `getAllScheduledNotificationsAsync()` y
+  no toca nada si ya existe `morning-briefing-daily` con la misma `hour`/`minute`. Perfil sigue
+  cancelando y reprogramando siempre (con `schedule()`). En el código nativo de expo-notifications 0.32,
+  la forma del trigger en Android es `{ type: "daily", hour, minute, channelId }`
+  (`DailyTrigger.toBundle()`). Se loguea una vez por arranque como `[morning-briefing] trigger
+  programado actual:` para confirmarlo en el APK.
+- **A3 — doble llamada a Gemini.** Al abrir un día sin caché, el perfil se cargaba dos veces (el effect
+  propio de `useNutritionProfile` y el `reloadProfile()` del foco). Cada objeto `profile` nuevo cambiaba
+  la identidad de `load`, el effect volvía a correr, y como el primer reporte todavía no estaba guardado,
+  se llamaba a Gemini otra vez. **Fix**, en `useNutritionDay`:
+  - `load` lee perfil y key de refs;
+  - el effect solo dispara cuando cambia una clave de entrada
+    (`date|profile.updatedAt|apiKey|refreshNonce`);
+  - la generación en curso se comparte por fecha (`inFlightRef`, nunca dos fetch para el mismo día);
+  - cada carga lleva un token que descarta resultados viejos;
+  - la pantalla salta el primer foco (la carga inicial ya la hace el hook) y al volver llama a
+    `refresh()`.
+- **M2 — carrera del stepper de hora.** Varios toques rápidos lanzaban cancel+schedule concurrentes que
+  se podían intercalar y dejar programada una hora vieja. **Fix**: una cola serial a nivel de módulo en
+  `useMorningBriefingNotification`, por la que pasan `schedule`, `ensureScheduled` y `cancel`. Si al
+  llegar su turno hay un pedido más nuevo, se saltea, así siempre gana la última hora. A eso se suma un
+  debounce de 600 ms en `profile.tsx`, que se vacía al desmontar para no perder el último cambio.
+- **M1 — tap duplicado.** En un cold start, el listener también puede recibir la respuesta que abrió la
+  app, lo que daba dos `router.push`. Además, la última respuesta queda en memoria mientras vive el
+  proceso, así que un remount del root volvía a navegar. **Fix**:
+  - ambos caminos devuelven una clave `identifier:date` del tap;
+  - el root deduplica con un ref (`Set`);
+  - después de navegar se llama a `clearLastNotificationResponseAsync()`;
+  - además, si el effect se limpia antes de que resuelva el import, se remueve el listener.
+- **M3 — sin API key.** El estado de error ofrecía "Generar reporte", que siempre iba a fallar, y la key
+  no se recargaba al volver de Ajustes. **Fix**: estado `no-api-key` (totales crudos + link a Ajustes de
+  Nutrición) y recarga de la key en `refresh()`. Un reporte ya cacheado se muestra igual aunque se borre
+  la key.
+- **M5 — fetch sin timeout.** **Fix**: `AbortController` de 30 s en `generateDayReport` y
+  `analyzeMealPhoto` que cubre conexión y lectura del body. Si se aborta, el mensaje es "Gemini tardó
+  demasiado en responder.". En la captura cae al flujo `pending` existente.
+
+**Quedaron abiertos a propósito** (para decidir o para otra branch):
+- M4: ‹ › genera reporte automáticamente por cada día.
+- M6: el permiso de notificaciones se pide al arrancar, y si se deniega falla en silencio.
+- Hallazgos B:
+  - código duplicado de notificaciones y Gemini;
+  - floats sin redondear en el prompt;
+  - reporte del día de hoy;
+  - invalidación no atómica / carrera de cachear un reporte desactualizado;
+  - `date` sin validar;
+  - sin toggle del briefing;
+  - plugin `expo-notifications` en `app.json`;
+  - código muerto del template;
+  - warning de lint de Fase 1;
+  - `useProfileStats` con `toISOString`.
