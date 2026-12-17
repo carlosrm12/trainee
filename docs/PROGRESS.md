@@ -14,13 +14,15 @@
 
 ## Estado actual
 
-**Fase 2: paso 6 completo, mergeado a main.** Dashboard de Nutrición real (hero `MacroRing` +
-`StatRow` de macros del día, lista de comidas, sección de pendientes con reintento, FAB de captura).
-Captura de comida (paso 5) sigue completa y funcional de punta a punta: cámara/galería → compresión
-→ Gemini → confirmación editable → guardado en `mealLogs`. Retención de fotos a 14 días activa.
+**Fase 2: paso 7 en curso** (`feature/fase2-paso7`, sin mergear). Código de (a)–(e) completo:
+notificación DAILY, hora en Perfil, captura del tap en el root, pantalla de día con caché/
+invalidación/fallback y copy de estado vacío. Se sumó un historial nutricional (`nutrition-history.tsx`)
+y navegación ‹ › entre días. Auditoría aplicada: fixes A1, A2, A3, M1, M2, M3 y M5 (un commit cada
+uno; detalle en el archive). **Falta para mergear**: probar en Expo Go el flujo de reporte y en APK
+(`eas build --profile preview`) la notificación — no se puede probar en Expo Go. Quedan abiertos,
+para decidir: M4 (‹ › llama a Gemini por cada día), M6 (permisos de notificación) y los hallazgos B.
 
-Próximo paso: **7 — Morning briefing**, mecánica base de `expo-notifications` con trigger `DAILY`
-(§9). Empieza por (a) `useMorningBriefingNotification`.
+Pasos 1–6 mergeados a main (dashboard, captura con Gemini, retención de fotos a 14 días).
 
 **Modelo confirmado: `gemini-3.5-flash`**, `thinkingLevel: "LOW"`. API key vía Ajustes de Nutrición →
 Configuración de IA.
@@ -38,7 +40,7 @@ Expo Go — no es un bug de código. Mitigación aplicada (reduce frecuencia en 
 `ImagePicker.getPendingResultAsync()` vive en el **root** (`app/_layout.tsx`), no en la pantalla que
 abrió la cámara, porque si el proceso muere la app puede "revivir" en otra ruta.
 
-Branch activo: ninguno todavía.
+Branch activo: `feature/fase2-paso7`.
 
 ---
 
@@ -75,12 +77,17 @@ Leyenda: `☐` sin empezar · `🔄` en curso (branch abierto) · `✅` mergeado
   SVG de `RestTimerRing`) + `StatRow` de macros del día; sección de comidas de hoy (`MealCard`,
   swipe-to-delete); sección de pendientes de analizar (`getPending()`, cualquier fecha) con
   reintento. FAB → `/meal-capture`. Probado en dispositivo (Expo Go + APK standalone).
-- `☐` **7. Morning briefing** — mecánica base (§9):
-  - `☐` (a) `useMorningBriefingNotification` con trigger `DAILY`
-  - `☐` (b) conectar a guardar hora en Perfil (cancelar + reprogramar)
-  - `☐` (c) `useLastNotificationResponse()` en `app/_layout.tsx` (captura del tap)
-  - `☐` (d) handler de `nutrition-day/[date].tsx`: cálculo de "ayer", cacheo, invalidación, fallback
-  - `☐` (e) copy de estado vacío
+- `🔄` **7. Morning briefing** — mecánica base (§9):
+  - `🔄` (a) `useMorningBriefingNotification` con trigger `DAILY` — código listo; en el arranque solo
+    programa si falta o cambió la hora (fix A2). Sin probar en APK
+  - `🔄` (b) hora en Perfil (cancelar + reprogramar) — fixes A1 (settings tras migraciones) y M2
+    (cola serial + debounce 600 ms) aplicados. Sin probar en APK
+  - `🔄` (c) captura del tap en `app/_layout.tsx` (`getLastNotificationResponseAsync` + listener) —
+    fix M1 aplicado (dedupe + `clearLastNotificationResponseAsync`). Sin probar en APK
+  - `🔄` (d) `nutrition-day/[date].tsx`: "ayer", caché, invalidación, fallback — fixes A3 (sin doble
+    llamada a Gemini), M3 (estado `no-api-key`) y M5 (timeout 30 s) aplicados. Falta probar en Expo Go
+  - `✅` (e) copy de estado vacío
+  - `➕` fuera de §16: `nutrition-history.tsx` (últimos 30 días) + navegación ‹ › entre días
 - `☐` **8. Pulir el prompt del briefing** (§10) — requiere datos reales acumulados del paso 5, no antes.
 - `☐` **9. Lista de compras** — con guard de cobertura y fallback desde el arranque (§11).
 - `☐` **10. Fase 2.5 — Correlación ("Hermes")** — no antes de 2-3 semanas de datos reales. Opcional.
@@ -129,3 +136,13 @@ Leyenda: `☐` sin empezar · `🔄` en curso (branch abierto) · `✅` mergeado
   fila (swipe-to-delete dejaba fotos huérfanas — `clearExpiredPhotos` solo recorre filas que
   todavía existen).
   Cámara + Expo Go: ver nota en "Estado actual".
+- **Paso 7**: `useLastNotificationResponse()` no sirve con import dinámico → `getLastNotificationResponseAsync`
+  (cold start) + `addNotificationResponseReceivedListener` (app viva), filtrando por identifier fijo
+  `morning-briefing-daily` (permite cancelar/reprogramar sin persistir ids). "Ayer" se calcula al tocar.
+  Invalidación de `nutritionDayReports` centralizada en `SQLiteMealLogRepository` (create/update/delete).
+  Hora del briefing con `TimeStepper` local en Perfil (pasos de 5 min), default 8:00 (migración 0009).
+  Se agregó `nutrition-history.tsx`: el §9 asumía un historial que el §16 nunca construía.
+  Fixes de auditoría: nada en el root lee SQLite antes de `useMigrations`; el trigger DAILY no se
+  reprograma a ciegas en el arranque (reiniciarlo puede impedir que dispare); toda operación sobre el
+  trigger pasa por una cola serial; `useNutritionDay` comparte la generación en curso por fecha y
+  descarta resultados viejos con token; timeout de 30 s en toda llamada a Gemini. Detalle en el archive.
