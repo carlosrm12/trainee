@@ -259,6 +259,13 @@ construye ese historial como paso propio. Apareció al probar el paso 7 en dispo
 No contradice el doc. Efecto colateral que quedó abierto como M4: cada día con comidas y sin caché por
 el que se pasa con ‹ › dispara una llamada a Gemini.
 
+**Otras decisiones del paso**:
+- "Ayer" se calcula al momento del tap, no al programar la notificación.
+- La invalidación de `nutritionDayReports` está centralizada en `SQLiteMealLogRepository`
+  (create/update/delete): nunca escribir `mealLogs` por fuera del repo, o el reporte cacheado queda
+  desactualizado.
+- Hora del briefing con `TimeStepper` local en Perfil (pasos de 5 min), default 8:00 (migración 0009).
+
 ### Auditoría del branch (antes de mergear) — fixes aplicados, un commit cada uno
 
 - **A1 — settings leídos antes de las migraciones.** `RootLayout` usaba `useSettings()` en su cuerpo

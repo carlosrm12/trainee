@@ -136,13 +136,8 @@ Leyenda: `☐` sin empezar · `🔄` en curso (branch abierto) · `✅` mergeado
   fila (swipe-to-delete dejaba fotos huérfanas — `clearExpiredPhotos` solo recorre filas que
   todavía existen).
   Cámara + Expo Go: ver nota en "Estado actual".
-- **Paso 7**: `useLastNotificationResponse()` no sirve con import dinámico → `getLastNotificationResponseAsync`
-  (cold start) + `addNotificationResponseReceivedListener` (app viva), filtrando por identifier fijo
-  `morning-briefing-daily` (permite cancelar/reprogramar sin persistir ids). "Ayer" se calcula al tocar.
-  Invalidación de `nutritionDayReports` centralizada en `SQLiteMealLogRepository` (create/update/delete).
-  Hora del briefing con `TimeStepper` local en Perfil (pasos de 5 min), default 8:00 (migración 0009).
-  Se agregó `nutrition-history.tsx`: el §9 asumía un historial que el §16 nunca construía.
-  Fixes de auditoría: nada en el root lee SQLite antes de `useMigrations`; el trigger DAILY no se
-  reprograma a ciegas en el arranque (reiniciarlo puede impedir que dispare); toda operación sobre el
-  trigger pasa por una cola serial; `useNutritionDay` comparte la generación en curso por fecha y
-  descarta resultados viejos con token; timeout de 30 s en toda llamada a Gemini. Detalle en el archive.
+- **Paso 7**: tap capturado con `getLastNotificationResponseAsync` + listener (el hook no sirve con
+  import dinámico), identifier fijo `morning-briefing-daily`. En el arranque el trigger DAILY solo se
+  programa si falta o cambió la hora (reprogramarlo a ciegas impide que dispare). `nutrition-history.tsx`
+  agregado: §9 asumía un historial que §16 no construía. Detalle y fixes de auditoría en el archive.
+  Invalidación de `nutritionDayReports` solo vía `SQLiteMealLogRepository` (nunca escribir `mealLogs` por fuera).
