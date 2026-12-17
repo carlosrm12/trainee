@@ -190,24 +190,47 @@ export function useMorningBriefingNotification() {
 // chequeo puntual de "¿la app se abrió por un tap?", combinados dan la
 // misma cobertura (cold start y app ya corriendo) que el hook envuelve.
 //
+// Fix M1 (auditoría paso 7): los dos caminos pueden entregar el MISMO tap
+// (en cold start el listener también puede recibir la respuesta que abrió
+// la app), y la última respuesta queda en memoria mientras viva el proceso
+// (un remount del root volvía a navegar). Por eso:
+//  - ambos devuelven una clave única del tap (identifier + fecha de disparo)
+//    para que el llamador deduplique con un ref;
+//  - después de manejarla se limpia con clearLastNotificationResponseAsync().
+type NotificationResponse = NotificationsType.NotificationResponse;
+
+function tapKey(response: NotificationResponse): string | null {
+  const { request, date } = response.notification;
+  if (request.identifier !== NOTIFICATION_ID) return null;
+  return `${request.identifier}:${date}`;
+}
+
 // (1) Cubre el caso de que la app estuviera cerrada y se abra por el tap.
-export async function checkPendingBriefingTap(): Promise<boolean> {
+// Devuelve la clave del tap del briefing, o null si no hubo.
+export async function checkPendingBriefingTap(): Promise<string | null> {
   const Notifications = await getNotifications();
-  if (!Notifications) return false;
+  if (!Notifications) return null;
   const response = await Notifications.getLastNotificationResponseAsync();
-  return response?.notification.request.identifier === NOTIFICATION_ID;
+  return response ? tapKey(response) : null;
 }
 
 // (2) Cubre el caso de que la app ya estuviera corriendo (foreground o
 // background con proceso vivo) cuando se toca la notificación.
 export async function subscribeToBriefingTap(
-  onTap: () => void,
+  onTap: (key: string) => void,
 ): Promise<{ remove: () => void } | null> {
   const Notifications = await getNotifications();
   if (!Notifications) return null;
   return Notifications.addNotificationResponseReceivedListener((response) => {
-    if (response.notification.request.identifier === NOTIFICATION_ID) {
-      onTap();
-    }
+    const key = tapKey(response);
+    if (key) onTap(key);
   });
+}
+
+// Se llama después de navegar por un tap, para que un remount del root no
+// vuelva a encontrar la misma respuesta y navegue de nuevo.
+export async function clearBriefingTap(): Promise<void> {
+  const Notifications = await getNotifications();
+  if (!Notifications) return;
+  await Notifications.clearLastNotificationResponseAsync().catch(() => {});
 }

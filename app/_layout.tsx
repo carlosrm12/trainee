@@ -19,6 +19,7 @@ import { seedInitialData } from "../data/seedInitialData";
 import migrations from "../drizzle/migrations/migrations";
 import {
   checkPendingBriefingTap,
+  clearBriefingTap,
   subscribeToBriefingTap,
   useMorningBriefingNotification,
 } from "../features/nutrition/useMorningBriefingNotification";
@@ -45,6 +46,9 @@ export default function RootLayout() {
   const { ensureScheduled: ensureBriefingScheduled } =
     useMorningBriefingNotification();
   const briefingScheduledRef = useRef(false);
+  // Fix M1: claves de taps del briefing ya manejados (cold start y
+  // listener pueden entregar el mismo tap) — nunca navegar dos veces.
+  const handledBriefingTapsRef = useRef(new Set<string>());
 
   useEffect(() => {
     if (!success) return;
@@ -120,22 +124,36 @@ export default function RootLayout() {
   useEffect(() => {
     if (!success || !seeded || !fontsLoaded) return;
 
-    function goToYesterday() {
+    const handled = handledBriefingTapsRef.current;
+    let cancelled = false;
+
+    function handleTap(key: string) {
+      if (handled.has(key)) return; // mismo tap por el otro camino
+      handled.add(key);
       const yesterday = new Date();
       yesterday.setDate(yesterday.getDate() - 1);
       router.push(`/nutrition-day/${getLocalDateString(yesterday)}`);
+      clearBriefingTap();
     }
 
-    checkPendingBriefingTap().then((wasTapped) => {
-      if (wasTapped) goToYesterday();
-    });
+    checkPendingBriefingTap()
+      .then((key) => {
+        if (key && !cancelled) handleTap(key);
+      })
+      .catch(() => {});
 
     let subscription: { remove: () => void } | null = null;
-    subscribeToBriefingTap(goToYesterday).then((sub) => {
-      subscription = sub;
-    });
+    subscribeToBriefingTap(handleTap)
+      .then((sub) => {
+        // Si el effect ya se limpió mientras se resolvía el import, no
+        // dejar el listener colgado.
+        if (cancelled) sub?.remove();
+        else subscription = sub;
+      })
+      .catch(() => {});
 
     return () => {
+      cancelled = true;
       subscription?.remove();
     };
   }, [success, seeded, fontsLoaded, router]);
