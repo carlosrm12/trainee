@@ -3,7 +3,7 @@ import { StatRow } from "@/shared/components/StatRow";
 import { getLocalDateString } from "@/shared/utils/getLocalDateString";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ChevronLeft, ChevronRight } from "lucide-react-native";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 
 // Nunca calcular día siguiente/anterior con Date + toISOString (mismo
@@ -27,17 +27,20 @@ function shiftDate(dateStr: string, deltaDays: number): string {
 export default function NutritionDayScreen() {
   const router = useRouter();
   const { date } = useLocalSearchParams<{ date: string }>();
-  const { state, retryGenerate, reload, reloadProfile } = useNutritionDay(date);
+  const { state, retryGenerate, refresh } = useNutritionDay(date);
 
+  // Fix A3: el primer foco (al montar) se salta — la carga inicial ya la
+  // hace el propio hook. Solo al VOLVER a esta pantalla (p. ej. desde
+  // Ajustes de Nutrición) se refresca, con una única recarga.
+  const isFirstFocusRef = useRef(true);
   useFocusEffect(
     useCallback(() => {
-      reload();
-      reloadProfile();
-      // Deliberado: no se pasa [reload, reloadProfile] como deps porque
-      // ambos cambian de referencia en cada reload y crearían un loop —
-      // correr una vez por foco de pantalla alcanza.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [date]),
+      if (isFirstFocusRef.current) {
+        isFirstFocusRef.current = false;
+        return;
+      }
+      refresh();
+    }, [refresh]),
   );
 
   const yesterday = new Date();
