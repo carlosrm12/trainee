@@ -19,6 +19,7 @@ export type DayReportState =
   | { status: "loading" }
   | { status: "empty" }
   | { status: "no-profile"; totals: DailyTotals }
+  | { status: "no-api-key"; totals: DailyTotals }
   | { status: "generating"; totals: DailyTotals }
   | { status: "ready"; totals: DailyTotals; reportText: string }
   | { status: "error"; totals: DailyTotals };
@@ -39,7 +40,11 @@ export function useNutritionDay(date: string) {
     loading: profileLoading,
     reload: reloadProfile,
   } = useNutritionProfile();
-  const { apiKey, loading: apiKeyLoading } = useGeminiApiKey();
+  const {
+    apiKey,
+    loading: apiKeyLoading,
+    reload: reloadApiKey,
+  } = useGeminiApiKey();
   const [state, setState] = useState<DayReportState>({ status: "loading" });
   const [refreshNonce, setRefreshNonce] = useState(0);
 
@@ -129,6 +134,14 @@ export function useNutritionDay(date: string) {
       return;
     }
 
+    // Fix M3: sin API key no tiene sentido intentar (ni ofrecer reintentar)
+    // — estado propio con link a Ajustes. Un reporte ya cacheado sí se
+    // muestra aunque la key se haya borrado después (chequeo de arriba).
+    if (!apiKeyRef.current) {
+      setState({ status: "no-api-key", totals });
+      return;
+    }
+
     await runGenerate(totals, token);
   }, [date, runGenerate]);
 
@@ -141,11 +154,13 @@ export function useNutritionDay(date: string) {
   }, [profileLoading, apiKeyLoading, loadKey, load]);
 
   // Para el foco de la pantalla al VOLVER (no al montar): relee perfil y
-  // fuerza una sola recarga cuando termina, vía refreshNonce.
+  // API key (M3: si se configuró en Ajustes, se toma sin remontar) y fuerza
+  // una sola recarga cuando terminan, vía refreshNonce.
   const refresh = useCallback(() => {
     reloadProfile();
+    reloadApiKey();
     setRefreshNonce((n) => n + 1);
-  }, [reloadProfile]);
+  }, [reloadProfile, reloadApiKey]);
 
   const retryGenerate = useCallback(() => {
     if (state.status !== "error") return;

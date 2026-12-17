@@ -121,6 +121,38 @@ export default function NutritionDayScreen() {
         </View>
       )}
 
+      {state.status === "no-api-key" && (
+        <View>
+          <View className="rounded-card border border-border-subtle bg-bg-surface p-4 mb-4">
+            <StatRow
+              items={[
+                { value: String(state.totals.calories), label: "kcal" },
+                {
+                  value: `${Math.round(state.totals.proteinG)}g`,
+                  label: "Proteína",
+                },
+                {
+                  value: `${Math.round(state.totals.carbsG)}g`,
+                  label: "Carbos",
+                },
+                {
+                  value: `${Math.round(state.totals.fatG)}g`,
+                  label: "Grasas",
+                },
+              ]}
+            />
+          </View>
+          <Text className="text-text-secondary font-sans mb-2">
+            Configurá tu API key de Gemini para generar el reporte de este día.
+          </Text>
+          <Pressable onPress={() => router.push("/nutrition-settings")}>
+            <Text className="text-accent text-sm font-sans-semibold underline">
+              Ir a Ajustes de Nutrición
+            </Text>
+          </Pressable>
+        </View>
+      )}
+
       {state.status === "generating" && (
         <View className="items-center mt-6">
           <ActivityIndicator color="#F5C518" />
