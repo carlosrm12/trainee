@@ -123,30 +123,59 @@ async function ensureScheduledImpl(hour: number, minute: number) {
   await cancelAndSchedule(Notifications, hour, minute);
 }
 
+// Fix M2 (auditoría paso 7): todas las operaciones sobre el trigger pasan
+// por una cola serial a nivel de módulo. Antes, varios toques rápidos en el
+// stepper de Perfil lanzaban cancel+schedule concurrentes que se podían
+// intercalar y dejar programada una hora vieja. Ahora cada operación espera
+// a la anterior, y si al llegar su turno ya hay un pedido más nuevo en
+// cola, se saltea — siempre gana la última hora pedida.
+let queue: Promise<void> = Promise.resolve();
+let requestSeq = 0;
+
+function enqueue(op: () => Promise<void>): Promise<void> {
+  const seq = ++requestSeq;
+  const run = queue.then(async () => {
+    if (seq !== requestSeq) return; // hay un pedido más nuevo: saltear
+    await op();
+  });
+  // La cola nunca queda rechazada: un error no bloquea pedidos siguientes.
+  queue = run.catch(() => {});
+  return run;
+}
+
 export function useMorningBriefingNotification() {
   // Cancela lo que hubiera programado y reprograma con la hora/minuto
   // nuevos — el sistema operativo repite el trigger DAILY solo, no hace
   // falta reprogramar cada noche (§8). Lo usa Perfil al guardar la hora:
   // ahí sí se reprograma siempre.
-  const schedule = useCallback(async (hour: number, minute: number) => {
-    const Notifications = await getNotifications();
-    if (!Notifications) return; // Expo Go: no-op, no hay como probarlo acá
-    await cancelAndSchedule(Notifications, hour, minute);
-  }, []);
-
-  // Para el arranque (app/_layout.tsx): idempotente, no reinicia el trigger.
-  const ensureScheduled = useCallback(
-    (hour: number, minute: number) => ensureScheduledImpl(hour, minute),
+  const schedule = useCallback(
+    (hour: number, minute: number) =>
+      enqueue(async () => {
+        const Notifications = await getNotifications();
+        if (!Notifications) return; // Expo Go: no-op, no hay como probarlo acá
+        await cancelAndSchedule(Notifications, hour, minute);
+      }),
     [],
   );
 
-  const cancel = useCallback(async () => {
-    const Notifications = await getNotifications();
-    if (!Notifications) return;
-    await Notifications.cancelScheduledNotificationAsync(NOTIFICATION_ID).catch(
-      () => {},
-    );
-  }, []);
+  // Para el arranque (app/_layout.tsx): idempotente, no reinicia el trigger.
+  const ensureScheduled = useCallback(
+    (hour: number, minute: number) =>
+      enqueue(() => ensureScheduledImpl(hour, minute)),
+    [],
+  );
+
+  const cancel = useCallback(
+    () =>
+      enqueue(async () => {
+        const Notifications = await getNotifications();
+        if (!Notifications) return;
+        await Notifications.cancelScheduledNotificationAsync(
+          NOTIFICATION_ID,
+        ).catch(() => {});
+      }),
+    [],
+  );
 
   return { schedule, ensureScheduled, cancel };
 }

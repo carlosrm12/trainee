@@ -7,7 +7,7 @@ import { segmentedToggleStyle } from "@/shared/utils/segmentedToggleStyle";
 import { File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -64,12 +64,38 @@ export default function ProfileScreen() {
     }, [reload]),
   );
 
+  // Fix M2: el reprogramado va con debounce de ~600 ms — tocar el stepper
+  // varias veces seguidas persiste cada valor (la UI responde al instante)
+  // pero reprograma una sola vez con el último. Además la cola serial de
+  // useMorningBriefingNotification garantiza que gane la última hora.
+  const pendingBriefingRef = useRef<{ hour: number; minute: number } | null>(
+    null,
+  );
+  const briefingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushBriefingSchedule = useCallback(() => {
+    if (briefingTimerRef.current) {
+      clearTimeout(briefingTimerRef.current);
+      briefingTimerRef.current = null;
+    }
+    const pending = pendingBriefingRef.current;
+    if (!pending) return;
+    pendingBriefingRef.current = null;
+    // No bloqueamos la UI ni mostramos error si falla — en Expo Go es
+    // directamente un no-op (ver useMorningBriefingNotification).
+    scheduleBriefingNotification(pending.hour, pending.minute).catch(() => {});
+  }, [scheduleBriefingNotification]);
+
+  // Si se sale de Perfil antes de que venza el debounce, se reprograma
+  // igual al desmontar — nunca se pierde el último cambio.
+  useEffect(() => flushBriefingSchedule, [flushBriefingSchedule]);
+
   async function handleChangeBriefingTime(hour: number, minute: number) {
     await setBriefingTime(hour, minute);
     // No es un valor pasivo (§8): guardarlo dispara cancelar + reprogramar.
-    // No bloqueamos el cambio de la UI en esto ni mostramos error si falla
-    // — en Expo Go es directamente un no-op (ver useMorningBriefingNotification).
-    scheduleBriefingNotification(hour, minute).catch(() => {});
+    pendingBriefingRef.current = { hour, minute };
+    if (briefingTimerRef.current) clearTimeout(briefingTimerRef.current);
+    briefingTimerRef.current = setTimeout(flushBriefingSchedule, 600);
   }
 
   async function handlePickAvatar() {
