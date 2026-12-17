@@ -5,6 +5,7 @@ import type { DailyTotals } from "./computeMealTotals";
 // sobre por qué gemini-3.5-flash y thinkingLevel "LOW".
 const GEMINI_MODEL = "gemini-3.5-flash";
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_TIMEOUT_MS = 30_000;
 
 export class DayReportError extends Error {
   cause?: unknown;
@@ -54,37 +55,53 @@ export async function generateDayReport(
     throw new DayReportError("Falta configurar la API key de Gemini.");
   }
 
-  let response: Response;
+  // Fix M5 (auditoría paso 7): timeout de 30 s para toda la llamada
+  // (conexión + lectura del body). Sin esto, un fetch colgado dejaba
+  // "Generando tu reporte..." girando para siempre.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
   try {
-    response = await fetch(`${GEMINI_ENDPOINT}?key=${apiKey}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: buildPrompt(date, totals, profile) }] }],
-        generationConfig: {
-          thinkingConfig: { thinkingLevel: "LOW" },
-        },
-      }),
-    });
-  } catch (err) {
-    throw new DayReportError("No se pudo conectar con Gemini.", err);
+    let response: Response;
+    try {
+      response = await fetch(`${GEMINI_ENDPOINT}?key=${apiKey}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: buildPrompt(date, totals, profile) }] }],
+          generationConfig: {
+            thinkingConfig: { thinkingLevel: "LOW" },
+          },
+        }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      throw new DayReportError(
+        controller.signal.aborted
+          ? "Gemini tardó demasiado en responder."
+          : "No se pudo conectar con Gemini.",
+        err,
+      );
+    }
+
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => "");
+      throw new DayReportError(
+        `Gemini devolvió un error (${response.status}).`,
+        errorBody,
+      );
+    }
+
+    const data = await response.json();
+    const rawText: string | undefined =
+      data?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+    if (!rawText) {
+      throw new DayReportError("Gemini no devolvió contenido analizable.", data);
+    }
+
+    return rawText.trim();
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    throw new DayReportError(
-      `Gemini devolvió un error (${response.status}).`,
-      errorBody,
-    );
-  }
-
-  const data = await response.json();
-  const rawText: string | undefined =
-    data?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-  if (!rawText) {
-    throw new DayReportError("Gemini no devolvió contenido analizable.", data);
-  }
-
-  return rawText.trim();
 }

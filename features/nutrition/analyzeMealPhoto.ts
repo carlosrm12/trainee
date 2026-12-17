@@ -8,6 +8,7 @@
 // tocar temperature/top_p/top_k (no los usamos, no agregarlos).
 const GEMINI_MODEL = "gemini-3.5-flash";
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_TIMEOUT_MS = 30_000;
 
 export interface MealAnalysisResult {
   name: string;
@@ -61,71 +62,87 @@ export async function analyzeMealPhoto(
     throw new GeminiAnalysisError("Falta configurar la API key de Gemini.");
   }
 
-  let response: Response;
+  // Fix M5 (auditoría paso 7): timeout de 30 s para toda la llamada
+  // (conexión + lectura del body). Sin esto, un fetch colgado dejaba la
+  // captura girando para siempre en vez de caer al estado "pending".
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
   try {
-    response = await fetch(`${GEMINI_ENDPOINT}?key=${apiKey}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: ANALYSIS_PROMPT },
-              {
-                inline_data: {
-                  mime_type: "image/jpeg",
-                  data: base64Image,
+    let response: Response;
+    try {
+      response = await fetch(`${GEMINI_ENDPOINT}?key=${apiKey}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: ANALYSIS_PROMPT },
+                {
+                  inline_data: {
+                    mime_type: "image/jpeg",
+                    data: base64Image,
+                  },
                 },
-              },
-            ],
+              ],
+            },
+          ],
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: RESPONSE_SCHEMA,
+            // "low": esta tarea es una estimación directa de una imagen, no
+            // necesita el razonamiento profundo del default "medium" — más
+            // rápido y más barato sin perder calidad para este caso.
+            thinkingConfig: { thinkingLevel: "LOW" },
           },
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          responseSchema: RESPONSE_SCHEMA,
-          // "low": esta tarea es una estimación directa de una imagen, no
-          // necesita el razonamiento profundo del default "medium" — más
-          // rápido y más barato sin perder calidad para este caso.
-          thinkingConfig: { thinkingLevel: "LOW" },
-        },
-      }),
-    });
-  } catch (err) {
-    // Sin red, timeout, etc — el llamador decide el fallback (§5: el
-    // registro queda en estado "pending", reintentable desde el dashboard).
-    throw new GeminiAnalysisError("No se pudo conectar con Gemini.", err);
+        }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      // Sin red, timeout, etc — el llamador decide el fallback (§5: el
+      // registro queda en estado "pending", reintentable desde el dashboard).
+      throw new GeminiAnalysisError(
+        controller.signal.aborted
+          ? "Gemini tardó demasiado en responder."
+          : "No se pudo conectar con Gemini.",
+        err,
+      );
+    }
+
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => "");
+      throw new GeminiAnalysisError(
+        `Gemini devolvió un error (${response.status}).`,
+        errorBody,
+      );
+    }
+
+    const data = await response.json();
+    const rawText: string | undefined =
+      data?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+    if (!rawText) {
+      throw new GeminiAnalysisError(
+        "Gemini no devolvió contenido analizable.",
+        data,
+      );
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (err) {
+      throw new GeminiAnalysisError(
+        "La respuesta de Gemini no es JSON válido.",
+        err,
+      );
+    }
+
+    return validateMealAnalysis(parsed);
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    throw new GeminiAnalysisError(
-      `Gemini devolvió un error (${response.status}).`,
-      errorBody,
-    );
-  }
-
-  const data = await response.json();
-  const rawText: string | undefined =
-    data?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-  if (!rawText) {
-    throw new GeminiAnalysisError(
-      "Gemini no devolvió contenido analizable.",
-      data,
-    );
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (err) {
-    throw new GeminiAnalysisError(
-      "La respuesta de Gemini no es JSON válido.",
-      err,
-    );
-  }
-
-  return validateMealAnalysis(parsed);
 }
 
 // La IA nunca escribe directo a SQLite (§5) — pero antes de que el llamador
